@@ -2,7 +2,7 @@
 
 Flask JSON API for tracking expenses. Built with **uv**, an **application factory**, and **blueprints**.
 
-**📌 Current status (Phase 1):** app skeleton is up — health check works; auth/expenses routes are placeholders. Real expense CRUD and JWT auth come in later phases.
+**📌 Current status:** health + expense CRUD work (demo user until auth). `POST /auth/register` and `/login` are still Phase 4 placeholders.
 
 ---
 
@@ -15,6 +15,8 @@ Flask JSON API for tracking expenses. Built with **uv**, an **application factor
 | Web framework | **Flask** |
 | ORM (wired later) | **Flask-SQLAlchemy** + SQLite (stdlib; no separate install) |
 | Auth (wired later) | **PyJWT** |
+| Email validation | **email-validator** |
+| Password strength | **zxcvbn** (signup) |
 | Dev tools | **pytest**, **ruff** |
 | HTTP client (optional) | **HTTPie** (`uv tool install httpie`) |
 
@@ -27,12 +29,17 @@ expense-api/
 ├── app/
 │   ├── __init__.py          # create_app() factory, registers blueprints + /health
 │   ├── config.py            # Config / TestConfig from env vars
-│   ├── extension.py         # SQLAlchemy db + SQLite FK pragma
+│   ├── extensions.py        # SQLAlchemy db + SQLite FK pragma
+│   ├── errors.py            # API error helpers (e.g. validation_error)
 │   ├── models/
 │   │   ├── __init__.py      # re-exports User, Expense
 │   │   ├── user.py
 │   │   ├── expense.py
 │   │   └── helpers.py
+│   ├── validators/
+│   │   ├── __init__.py      # re-exports validate_*
+│   │   ├── expense.py
+│   │   └── auth.py          # uses email-validator
 │   ├── auth/
 │   │   ├── __init__.py
 │   │   └── routes.py        # POST /auth/register, POST /auth/login (501 placeholders)
@@ -51,6 +58,48 @@ expense-api/
 - **`create_app()`** — builds a fresh Flask app (good for tests and config swaps).
 - **`app.config.from_object(Config)`** — loads settings from `config.py` / environment.
 - **Blueprints** — feature modules (`auth`, `expenses`) registered onto the main app with URL prefixes.
+
+### ✅ Validation & email-validator
+
+Flask does not validate JSON bodies for you. Request checks live under `app/validators/`:
+
+- `expense.py` — expense fields (date, category, amount, note)
+- `auth.py` — email + password for register/login
+
+**Email library:** we use [**email-validator**](https://pypi.org/project/email-validator/) (lightweight; also what Pydantic uses under the hood).
+
+In `auth.py`:
+
+```python
+result = validate_email(email.strip(), check_deliverability=False)
+clean["email"] = result.normalized
+```
+
+| `check_deliverability` | Meaning |
+|------------------------|---------|
+| `False` (what we use) | **Format only** — is this a syntactically valid email? No network call. Fast; works offline / in CI. |
+| `True` (library default) | Format **+** DNS check that the domain looks able to receive mail (usually MX / A records). |
+
+With `True`, each check typically does a **DNS network lookup** for that email’s domain. That is stronger than “domain name exists,” but still **not** proof that the specific inbox exists.
+
+We keep `check_deliverability=False` for local/dev so validation stays fast and offline-friendly. You can switch to `True` later if you want stricter signup checks.
+
+**Password strength (signup):** we use [**zxcvbn**](https://pypi.org/project/zxcvbn/) to reject weak passwords on register.
+
+```python
+# signup
+validate_credentials(data, check_strength=True)
+
+# login — length only, no strength gate (existing users may have older passwords)
+validate_credentials(data)
+```
+
+| Rule | Value |
+|------|--------|
+| Min / max length | 8–72 (72 is bcrypt-friendly; `password_hash` `String(255)` stores the **hash**, not the plaintext max) |
+| Min zxcvbn score | **3** (0 = very weak … 4 = very strong) |
+
+zxcvbn is offline (no network). Weak passwords return an error with a short warning/suggestion.
 
 ---
 
@@ -189,14 +238,18 @@ Start the server first (`make run`), then hit these from another terminal.
 
 ### 📋 Summary
 
-| Method | Path | Status today | Expected body |
-|--------|------|--------------|---------------|
+| Method | Path | Status | Notes |
+|--------|------|--------|-------|
 | `GET` | `/health` | **200** ✅ | `{"status": "ok"}` |
-| `GET` | `/expenses` | **200** ✅ | `{"count": 0, "expenses": []}` |
-| `POST` | `/auth/register` | **501** 🚧 | `{"message": "Coming in Phase 4"}` |
-| `POST` | `/auth/login` | **501** 🚧 | `{"message": "Coming in Phase 4"}` |
+| `GET` | `/expenses` | **200** ✅ | List expenses |
+| `POST` | `/expenses` | **201** ✅ | Create (demo user until Phase 4) |
+| `GET` | `/expenses/<id>` | **200** ✅ | Get one |
+| `PUT` | `/expenses/<id>` | **200** ✅ | Update |
+| `DELETE` | `/expenses/<id>` | **204** ✅ | Delete |
+| `POST` | `/auth/register` | **501** 🚧 | Phase 4 |
+| `POST` | `/auth/login` | **501** 🚧 | Phase 4 |
 
-`501` = Not Implemented (placeholder until Phase 4).
+`501` = Not Implemented (placeholder until Phase 4). Expenses use a temporary demo user (`demo@example.com`).
 
 ---
 
@@ -213,13 +266,34 @@ That provides the `http`, `https`, and `httpie` commands.
 
 > **Note:** `uv tool install` puts HTTPie in **uv’s user tools** directory (available on your PATH for your user account). It is **not** installed into this project’s `.venv`, and it will **not** appear in `pyproject.toml`. Use `uv add httpie` only if you want it as a project dependency instead.
 
-Short form (host `127.0.0.1`, port `5000`):
+#### Health & auth placeholders
 
 ```powershell
 http :5000/health
-http :5000/expenses
 http POST :5000/auth/register
 http POST :5000/auth/login
+```
+
+#### Expenses CRUD
+
+```powershell
+# List
+http :5000/expenses
+
+# Create  (:= means JSON number for amount)
+http POST :5000/expenses date=2026-03-02 category=Food amount:=12.50 note="Lunch"
+
+# Get one (use id from create response)
+http :5000/expenses/1
+
+# Update
+http PUT :5000/expenses/1 date=2026-03-02 category=Travel amount:=40 note="Taxi"
+
+# Delete
+http DELETE :5000/expenses/1
+
+# Validation error (expect 400)
+http POST :5000/expenses date=bad category="" amount:=-1 note=""
 ```
 
 Full URLs:
@@ -227,6 +301,10 @@ Full URLs:
 ```powershell
 http http://127.0.0.1:5000/health
 http http://127.0.0.1:5000/expenses
+http POST http://127.0.0.1:5000/expenses date=2026-03-02 category=Food amount:=12.50 note="Lunch"
+http http://127.0.0.1:5000/expenses/1
+http PUT http://127.0.0.1:5000/expenses/1 date=2026-03-02 category=Travel amount:=40 note="Taxi"
+http DELETE http://127.0.0.1:5000/expenses/1
 http POST http://127.0.0.1:5000/auth/register
 http POST http://127.0.0.1:5000/auth/login
 ```
@@ -235,6 +313,7 @@ Notes:
 
 - `GET` is the default method — you can omit it.
 - HTTPie prints response headers + body by default (similar to `curl -i`).
+- `amount:=12.50` sends a JSON number; `amount=12.50` would send a string.
 
 Via Makefile:
 
@@ -249,6 +328,10 @@ make health
 ```powershell
 curl -i http://127.0.0.1:5000/health
 curl -i http://127.0.0.1:5000/expenses
+curl -i -X POST http://127.0.0.1:5000/expenses -H "Content-Type: application/json" -d "{\"date\":\"2026-03-02\",\"category\":\"Food\",\"amount\":12.50,\"note\":\"Lunch\"}"
+curl -i http://127.0.0.1:5000/expenses/1
+curl -i -X PUT http://127.0.0.1:5000/expenses/1 -H "Content-Type: application/json" -d "{\"date\":\"2026-03-02\",\"category\":\"Travel\",\"amount\":40,\"note\":\"Taxi\"}"
+curl -i -X DELETE http://127.0.0.1:5000/expenses/1
 curl -i -X POST http://127.0.0.1:5000/auth/register
 curl -i -X POST http://127.0.0.1:5000/auth/login
 ```
@@ -278,6 +361,8 @@ curl -i -X POST http://127.0.0.1:5000/auth/login
 - `flask`
 - `flask-sqlalchemy`
 - `pyjwt`
+- `email-validator`
+- `zxcvbn`
 
 **Dev:**
 
@@ -290,8 +375,8 @@ curl -i -X POST http://127.0.0.1:5000/auth/login
 
 | Phase | Focus |
 |-------|--------|
-| **1 (now)** ✅ | App factory, config, blueprints, `/health`, placeholder routes |
-| Later 💰 | Wire SQLAlchemy models, expense CRUD |
+| **1** ✅ | App factory, config, blueprints, `/health` |
+| **3** ✅ | SQLAlchemy models, expense CRUD (+ demo user) |
 | Later 🔑 | Real register/login + JWT |
 | Later 🧪 | Tests, hardening |
 
@@ -310,6 +395,10 @@ uv run --env-file .env flask --app app run --debug
 # probe
 http :5000/health
 http :5000/expenses
+http POST :5000/expenses date=2026-03-02 category=Food amount:=12.50 note="Lunch"
+http :5000/expenses/1
+http PUT :5000/expenses/1 date=2026-03-02 category=Travel amount:=40 note="Taxi"
+http DELETE :5000/expenses/1
 http POST :5000/auth/register
 http POST :5000/auth/login
 ```
