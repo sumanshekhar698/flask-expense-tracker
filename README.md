@@ -27,6 +27,12 @@ expense-api/
 ├── app/
 │   ├── __init__.py          # create_app() factory, registers blueprints + /health
 │   ├── config.py            # Config / TestConfig from env vars
+│   ├── extension.py         # SQLAlchemy db + SQLite FK pragma
+│   ├── models/
+│   │   ├── __init__.py      # re-exports User, Expense
+│   │   ├── user.py
+│   │   ├── expense.py
+│   │   └── helpers.py
 │   ├── auth/
 │   │   ├── __init__.py
 │   │   └── routes.py        # POST /auth/register, POST /auth/login (501 placeholders)
@@ -103,6 +109,7 @@ uv run flask --app app routes
 | `make help` | List targets |
 | `make install` / `make sync` | `uv sync --group dev` |
 | `make run` | Flask debug server |
+| `make shell` | Interactive Flask shell (`uv run --env-file .env flask --app app shell`) |
 | `make routes` | Print registered routes |
 | `make health` | `GET /health` via HTTPie |
 | `make test` | Run pytest |
@@ -110,6 +117,44 @@ uv run flask --app app routes
 | `make clean` | Remove caches |
 
 Requires GNU `make` (Git Bash / Chocolatey on Windows).
+
+### 🐚 `make shell` — explore the DB
+
+`make shell` opens an interactive Flask shell with the app context and `.env` loaded. You can import models and query data:
+
+```python
+from app.extensions import db
+from app.models import User
+
+User.query.all()
+```
+
+**Tables are created automatically** when the app starts: `create_app()` imports the models and calls `db.create_all()`. That happens for both:
+
+- `make shell`
+- `make run`
+
+So you don’t need a separate “create tables” step for local SQLite — starting either command is enough (missing tables get created; existing ones are left alone).
+
+#### How `db.create_all()` knows about your tables
+
+Importing models does **not** create tables by itself. It **registers** them with SQLAlchemy; `create_all()` then uses that registry.
+
+1. **Define a model** (when the class body runs) — subclassing `db.Model` records the table/columns on **`db.metadata`** (SQLAlchemy’s catalog of tables).
+2. **Import the models** in `create_app` (`from app.models import User, Expense`) — that runs `user.py` / `expense.py` so the classes register. If you never import them, `db.metadata` doesn’t know those tables exist.
+3. **`db.create_all()`** reads `db.metadata` and runs `CREATE TABLE` for any tables missing from the database.
+
+```text
+import User, Expense  →  classes register on db.metadata
+db.create_all()       →  CREATE TABLE users; CREATE TABLE expenses; (if missing)
+```
+
+| Action | Effect |
+|--------|--------|
+| Import models | Fill the **blueprint** (metadata) |
+| `db.create_all()` | Build tables from that blueprint in SQLite |
+
+**Limit:** `create_all()` only creates **new** tables. It does not alter columns if you change a model later — use migrations (Flask-Migrate / Alembic) for that.
 
 ### 🔧 Variables (defaults)
 

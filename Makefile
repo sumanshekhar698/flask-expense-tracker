@@ -1,4 +1,4 @@
-.PHONY: help install sync run routes health test lint format clean
+.PHONY: help install sync run shell routes health test lint format clean
 
 APP  ?= app
 HOST ?= 127.0.0.1
@@ -9,6 +9,7 @@ help: ## Show available targets
 	@echo "  make install  - Sync project + dev dependencies"
 	@echo "  make sync     - Alias for install"
 	@echo "  make run      - Start Flask in debug mode"
+	@echo "  make shell    - Interactive Flask shell (app context + .env)"
 	@echo "  make routes   - List registered routes"
 	@echo "  make health   - GET /health (HTTPie)"
 	@echo "  make test     - Run pytest"
@@ -22,6 +23,9 @@ install sync: ## Install/sync dependencies (incl. dev)
 run: ## Run the Flask app (debug) with .env
 # 	uv run flask --app app run --debug
 	uv run --env-file .env flask --app $(APP) run --debug --host $(HOST) --port $(PORT)
+
+shell: ## Interactive Flask shell with app context + .env
+	uv run --env-file .env flask --app $(APP) shell
 
 routes: ## Show Flask routes
 	uv run flask --app $(APP) routes
