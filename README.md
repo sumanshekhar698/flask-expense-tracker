@@ -2,7 +2,7 @@
 
 Flask JSON API for tracking expenses. Built with **uv**, an **application factory**, and **blueprints**.
 
-**📌 Current status:** health + expense CRUD work (demo user until auth). `POST /auth/register` and `/login` are still Phase 4 placeholders.
+**📌 Current status:** health, expense CRUD, register/login (JWT), and `@login_required` on expense routes (owner-scoped).
 
 ---
 
@@ -42,10 +42,12 @@ expense-api/
 │   │   └── auth.py          # uses email-validator
 │   ├── auth/
 │   │   ├── __init__.py
-│   │   └── routes.py        # POST /auth/register, POST /auth/login (501 placeholders)
+│   │   ├── routes.py        # POST /auth/register, POST /auth/login
+│   │   ├── tokens.py        # JWT create/decode
+│   │   └── decorators.py    # @login_required
 │   └── expenses/
 │       ├── __init__.py
-│       └── routes.py        # GET /expenses (empty list placeholder)
+│       └── routes.py        # expense CRUD (JWT + owner filter)
 ├── tests/
 ├── .env                     # local secrets (do not commit real secrets)
 ├── Makefile                 # common commands
@@ -58,6 +60,70 @@ expense-api/
 - **`create_app()`** — builds a fresh Flask app (good for tests and config swaps).
 - **`app.config.from_object(Config)`** — loads settings from `config.py` / environment.
 - **Blueprints** — feature modules (`auth`, `expenses`) registered onto the main app with URL prefixes.
+
+### 🔐 `@login_required` decorator order
+
+Expense routes look like this:
+
+```python
+@bp.post("")
+@login_required
+def create_expense():
+    ...
+```
+
+Decorators apply **bottom-up** (closest to `def` first). That is the same as:
+
+```python
+def create_expense():
+    ...
+
+create_expense = login_required(create_expense)  # 1st (inner)
+create_expense = bp.post("")(create_expense)     # 2nd (outer)
+```
+
+**At import time**
+
+1. `@login_required` wraps `create_expense` in a `wrapper` that checks the JWT and sets `g.user`.
+2. `@bp.post("")` registers that **`wrapper`** as the handler for `POST /expenses` (not the raw function).
+
+So Flask’s route table is:
+
+```text
+POST /expenses  →  login_required.wrapper
+```
+
+**At request time**
+
+```text
+1. Request arrives: POST /expenses + Authorization: Bearer <jwt>
+2. Flask calls wrapper (what @bp.post registered)
+3. Inside wrapper:
+   - read Authorization
+   - decode JWT → user_id
+   - load User
+   - g.user = user
+   - call create_expense()
+4. Inside create_expense:
+   - validate JSON
+   - Expense(user_id=g.user.id, ...)
+   - commit → 201
+```
+
+If auth fails in step 3 → `abort(401)` and **`create_expense` never runs**.
+
+| Order | Effect |
+|--------|--------|
+| `@bp.post` on top, `@login_required` above `def` (what we use) | Route points at the auth wrapper → **protected** ✅ |
+| `@login_required` on top, `@bp.post` above `def` | Route can point at the raw view → auth may be skipped ❌ |
+
+**Rule of thumb:** put `@bp.get` / `@bp.post` on top, `@login_required` directly above `def`.
+
+Client must send:
+
+```text
+Authorization: Bearer <access_token>
+```
 
 ### ✅ Validation & email-validator
 
@@ -294,15 +360,15 @@ Start the server first (`make run`), then hit these from another terminal.
 | Method | Path | Status | Notes |
 |--------|------|--------|-------|
 | `GET` | `/health` | **200** ✅ | `{"status": "ok"}` |
-| `GET` | `/expenses` | **200** ✅ | List expenses |
-| `POST` | `/expenses` | **201** ✅ | Create (demo user until Phase 4) |
-| `GET` | `/expenses/<id>` | **200** ✅ | Get one |
-| `PUT` | `/expenses/<id>` | **200** ✅ | Update |
-| `DELETE` | `/expenses/<id>` | **204** ✅ | Delete |
-| `POST` | `/auth/register` | **501** 🚧 | Phase 4 |
-| `POST` | `/auth/login` | **501** 🚧 | Phase 4 |
+| `GET` | `/expenses` | **200** ✅ | List (JWT required; own rows only) |
+| `POST` | `/expenses` | **201** ✅ | Create (JWT required) |
+| `GET` | `/expenses/<id>` | **200** ✅ | Get one (JWT + owner) |
+| `PUT` | `/expenses/<id>` | **200** ✅ | Update (JWT + owner) |
+| `DELETE` | `/expenses/<id>` | **204** ✅ | Delete (JWT + owner) |
+| `POST` | `/auth/register` | **201** ✅ | Create account |
+| `POST` | `/auth/login` | **200** ✅ | Returns `access_token` |
 
-`501` = Not Implemented (placeholder until Phase 4). Expenses use a temporary demo user (`demo@example.com`).
+Expense routes need `Authorization: Bearer <token>` from login.
 
 ---
 
