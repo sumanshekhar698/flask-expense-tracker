@@ -36,7 +36,26 @@ def _register_blueprints(app: Flask) -> None:
 
 
 def _register_health(app: Flask) -> None:
-    """Register health check endpoint."""
+    """Register health check endpoint (app + database)."""
+    from sqlalchemy import text
+
     @app.get("/health")
     def health():
-        return {"status": "ok"}
+        try:
+            sqlite_version = db.session.execute(text("SELECT sqlite_version()")).scalar()
+            app.logger.info("health db check: sqlite_version -> %s", sqlite_version)
+        except Exception:
+            app.logger.exception("health db check failed")
+            return {"status": "degraded", "database": "error"}, 503
+
+        return {
+            "status": "ok",
+            "database": "ok",
+            "sqlite_version": sqlite_version,
+        }
+
+# def _register_health(app: Flask) -> None:
+# """Register health check endpoint."""
+# @app.get("/health")
+# def health():
+#     return {"status": "ok"}

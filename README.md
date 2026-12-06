@@ -105,9 +105,17 @@ zxcvbn is offline (no network). Weak passwords return an error with a short warn
 
 ## ⚙️ Setup
 
+### After cloning (use the existing project)
+
 ```powershell
+git clone <repo-url>
 cd expense-api
+
+# Create .venv and install runtime + dev deps from pyproject.toml / uv.lock
 uv sync --group dev
+
+# Optional: HTTPie CLI (uv user tool — not in the project venv)
+uv tool install httpie
 ```
 
 Or:
@@ -116,7 +124,7 @@ Or:
 make install
 ```
 
-Copy / edit `.env` if needed:
+Copy / edit `.env` if needed (create one if missing):
 
 ```env
 SECRET_KEY=change-me-to-a-long-random-string
@@ -124,7 +132,52 @@ DATABASE_URL=sqlite:///expenses.db
 JWT_EXPIRES_MINUTES=60
 ```
 
+Then:
+
+```powershell
+make run
+# or: uv run --env-file .env flask --app app run --debug
+```
+
 SQLite ships with Python — you do **not** install a database server for local file DB.
+
+### How this project was started (from scratch)
+
+You don’t need this after cloning — it’s the history of how `expense-api` was bootstrapped with **uv**.
+
+```powershell
+# 1. Scaffold an application project (Python 3.14)
+uv init expense-api --python 3.14 --app
+cd expense-api
+
+# 2. Package layout (PowerShell)
+mkdir app, app\auth, app\expenses, tests -Force
+ni app\__init__.py, app\auth\__init__.py, app\expenses\__init__.py, tests\__init__.py -Force
+del main.py   # app lives under app/ via create_app()
+
+# 3. Runtime dependencies
+uv add flask flask-sqlalchemy pyjwt
+uv add email-validator
+uv add zxcvbn
+
+# 4. Dev dependencies
+uv add --group dev pytest ruff
+
+# 5. Optional tooling
+uv tool install httpie
+
+# 6. Env file, then run
+# (create .env with SECRET_KEY, DATABASE_URL, JWT_EXPIRES_MINUTES)
+uv run --env-file .env flask --app app run --debug
+```
+
+| Command | Meaning |
+|---------|---------|
+| `uv init … --app` | New app project (`pyproject.toml`, `.python-version`, etc.) |
+| `uv add <pkg>` | Add runtime dep + update lockfile / `.venv` |
+| `uv add --group dev <pkg>` | Add **dev** dependency group |
+| `uv sync --group dev` | Install everything from the lockfile (what you run after clone) |
+| `uv tool install httpie` | Install a CLI tool for your user (not project `.venv`) |
 
 ---
 
@@ -337,6 +390,72 @@ curl -i -X POST http://127.0.0.1:5000/auth/login
 ```
 
 `-i` includes response headers.
+
+---
+
+## 🗄️ Database schema
+
+One **user** has many **expenses**. Deleting a user cascades to their expenses (`ON DELETE CASCADE` / ORM `delete-orphan`).
+
+### Mermaid (renders on GitHub)
+
+```mermaid
+erDiagram
+    users ||--o{ expenses : "ON DELETE CASCADE"
+
+    users {
+        int id PK
+        varchar_120 email UK "unique, not null"
+        varchar_255 password_hash "not null"
+        datetime created_at "not null, default now()"
+    }
+
+    expenses {
+        int id PK
+        int user_id FK "not null, indexed"
+        date date "not null"
+        varchar_50 category "not null"
+        decimal_10_2 amount "not null, CHECK amount > 0"
+        varchar_200 note "not null"
+        datetime created_at "not null, default now()"
+    }
+```
+
+- Relationship is defined separately (like DBML `Ref`), not inline on the column  
+- `users.email` — unique  
+- `expenses.user_id` — indexed FK → `users.id`, cascade delete  
+- `expenses.amount` — `CHECK (amount > 0)`, `Numeric(10, 2)`
+
+### DBML (paste into [dbdiagram.io](https://dbdiagram.io))
+
+```dbml
+Table users {
+  id int [pk, increment]
+  email varchar(120) [unique, not null]
+  password_hash varchar(255) [not null]
+  created_at datetime [not null, default: `now()`]
+
+  Note: 'One user has many expenses'
+}
+
+Table expenses {
+  id int [pk, increment]
+  user_id int [not null]
+  date date [not null]
+  category varchar(50) [not null]
+  amount decimal(10, 2) [not null, note: 'CHECK (amount > 0)']
+  note varchar(200) [not null]
+  created_at datetime [not null, default: `now()`]
+
+  indexes {
+    user_id
+  }
+
+  Note: 'ON DELETE CASCADE from users; cascade delete-orphan in ORM'
+}
+
+Ref: expenses.user_id > users.id [delete: cascade]
+```
 
 ---
 
