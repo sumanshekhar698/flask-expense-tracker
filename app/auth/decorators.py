@@ -19,10 +19,11 @@ def login_required(view):
             abort(401, description="Missing or invalid Authorization header (use: Bearer <token>)")
         try:
             user_id = decode_token(token)
-        except jwt.ExpiredSignatureError:
+        except jwt.ExpiredSignatureError as e:
+            current_app.logger.warning("Token has expired: %r", e)
             abort(401, description="Token has expired. Please log in again.")
         except (jwt.InvalidTokenError, ValueError, KeyError) as e:
-            current_app.logger.warning("Invalid token: %r", e)
+            current_app.logger.warning("Invalid token: %r", e, exc_info=True)
             abort(401, description="Invalid token")
         user = db.session.get(User, user_id)
         if user is None:

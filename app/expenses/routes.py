@@ -11,6 +11,7 @@ from app.auth.decorators import login_required
 bp = Blueprint("expenses", __name__, url_prefix="/expenses")
 DEMO_EMAIL = "demo@example.com"
 
+
 # TEMPORARY (part of Phase 3): pretend the demo user is logged in.
 # @bp.before_request
 def use_demo_user():
@@ -22,6 +23,12 @@ def use_demo_user():
         db.session.commit()
     g.user = user
 
+
+# @bp.get("")
+# @login_required
+# def list_expense_old():
+#     expenses = db.session.execute(db.select(Expense).where(Expense.user_id == g.user.id).order_by(Expense.date, Expense.id)).scalars().all()
+#     return {"count": len(expenses), "expenses": [e.to_dict() for e in expenses]}
 
 @bp.get("")
 @login_required
