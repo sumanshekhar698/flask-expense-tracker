@@ -23,7 +23,7 @@ def validate_expense(data) -> tuple[dict, dict]:
     elif len(category.strip()) > 50:
         errors["category"] = "must be at most 50 characters"
     else:
-        clean["category"] = category.strip().title()
+        clean["category"] = category.strip().lower()
 
     amount = data.get("amount")
     if isinstance(amount, bool) or not isinstance(amount, (int, float)):

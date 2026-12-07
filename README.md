@@ -2,7 +2,7 @@
 
 Flask JSON API for tracking expenses. Built with **uv**, an **application factory**, and **blueprints**.
 
-**📌 Current status:** health, expense CRUD, register/login (JWT), and `@login_required` on expense routes (owner-scoped).
+**📌 Current status:** JWT auth, owner-scoped expense CRUD, categories/summary, request middleware (`X-Request-ID`), and JSON error handlers.
 
 ---
 
@@ -13,8 +13,8 @@ Flask JSON API for tracking expenses. Built with **uv**, an **application factor
 | Runtime | Python **3.14+** |
 | Package manager | **uv** |
 | Web framework | **Flask** |
-| ORM (wired later) | **Flask-SQLAlchemy** + SQLite (stdlib; no separate install) |
-| Auth (wired later) | **PyJWT** |
+| ORM | **Flask-SQLAlchemy** + SQLite (stdlib; no separate DB server) |
+| Auth | **PyJWT** (HS256) + Werkzeug password hashes (`scrypt`) |
 | Email validation | **email-validator** |
 | Password strength | **zxcvbn** (signup) |
 | Dev tools | **pytest**, **ruff** |
@@ -27,10 +27,11 @@ Flask JSON API for tracking expenses. Built with **uv**, an **application factor
 ```
 expense-api/
 ├── app/
-│   ├── __init__.py          # create_app() factory, registers blueprints + /health
+│   ├── __init__.py          # create_app(): db, blueprints, health, middleware, errors
 │   ├── config.py            # Config / TestConfig from env vars
 │   ├── extensions.py        # SQLAlchemy db + SQLite FK pragma
-│   ├── errors.py            # API error helpers (e.g. validation_error)
+│   ├── errors.py            # JSON error handlers + validation_error
+│   ├── middleware.py        # request id + timing (before/after request)
 │   ├── models/
 │   │   ├── __init__.py      # re-exports User, Expense
 │   │   ├── user.py
@@ -39,7 +40,7 @@ expense-api/
 │   ├── validators/
 │   │   ├── __init__.py      # re-exports validate_*
 │   │   ├── expense.py
-│   │   └── auth.py          # uses email-validator
+│   │   └── auth.py          # email-validator + zxcvbn
 │   ├── auth/
 │   │   ├── __init__.py
 │   │   ├── routes.py        # POST /auth/register, POST /auth/login
@@ -47,9 +48,10 @@ expense-api/
 │   │   └── decorators.py    # @login_required
 │   └── expenses/
 │       ├── __init__.py
-│       └── routes.py        # expense CRUD (JWT + owner filter)
+│       └── routes.py        # CRUD + ?category= + /categories + /summary
+├── instance/                # local SQLite file (expenses.db) — don’t commit secrets/data
 ├── tests/
-├── .env                     # local secrets (do not commit real secrets)
+├── .env                     # local secrets (do not commit)
 ├── Makefile                 # common commands
 ├── pyproject.toml
 └── README.md
@@ -60,6 +62,82 @@ expense-api/
 - **`create_app()`** — builds a fresh Flask app (good for tests and config swaps).
 - **`app.config.from_object(Config)`** — loads settings from `config.py` / environment.
 - **Blueprints** — feature modules (`auth`, `expenses`) registered onto the main app with URL prefixes.
+- **Middleware** — every request gets a request id + timing headers/logs.
+- **JSON errors** — `abort(...)` and unexpected exceptions return JSON, not HTML (when not in debug).
+
+### 🆔 Request IDs (middleware) & UUIDs
+
+`app/middleware.py` runs on every request:
+
+1. **`before_request`** — start a timer; set `g.request_id` from `X-Request-ID` or generate one
+2. **`after_request`** — add `X-Request-ID` and `X-Response-Time-ms` headers; log method/path/status/duration
+
+**Why read `X-Request-ID`?** If the client or a gateway already sent an id, we **reuse** it so their logs and ours share the same correlation id. If missing, we generate UUID v7. We always echo it on the response.
+
+**Response timing (`X-Response-Time-ms`)** — the math is simple:
+
+```text
+elapsed_ms = (now − start) × 1000
+```
+
+In code:
+
+```python
+# before_request
+g.start_time = time.perf_counter()
+
+# after_request
+elapsed_ms = (time.perf_counter() - g.get("start_time", time.perf_counter())) * 1000
+```
+
+| Piece | Meaning |
+|-------|---------|
+| `time.perf_counter()` | High-resolution clock (“now”) |
+| `- g.start_time` | Subtract when the request started |
+| `* 1000` | Seconds → milliseconds |
+
+`g.get("start_time", time.perf_counter())` is only a **safety default**: if `before_request` somehow never set `start_time`, we use “now” as start so elapsed ≈ `0` instead of raising `AttributeError`. In the normal path it’s just `(now - start) * 1000`.
+
+Registered from `create_app()` via `register_middleware(app)`.
+
+**We use UUID v7** (`uuid.uuid7()`, Python 3.13+) for generated ids:
+
+| Version | Good for |
+|---------|----------|
+| **v4** | Pure random ids (classic default) |
+| **v7** | Time-sortable ids (Unix time + random) — nicer in logs/DB indexes |
+
+For request tracing, **v7** is a good fit: ids roughly sort by time when you scan logs. **v4** would also be fine.
+
+**Why not `uuid4().hex[:12]`?** Truncating to 12 hex chars only shortens the string. It:
+
+- lowers uniqueness (more collision risk)
+- is not a standard UUID anymore
+- saves little vs a full id in logs/headers
+
+So we keep the **full** `str(uuid.uuid7())` (with dashes).
+
+**What does an id like this mean?** Example response header / log value:
+
+```text
+01a250ce-bf4e-778b-933f-6ebefbcfbf63
+└─ time ─┘        │      │
+                  │      └─ variant bits (RFC 4122; often starts with 8, 9, a, or b)
+                  └─ version nibble = 7  ← UUID version 7
+```
+
+| Part | Meaning |
+|------|---------|
+| Leading chunks (`01a250ce-bf4e-…`) | Mostly **Unix time in ms** — why v7 ids roughly sort by time |
+| Third group starts with **`7`** | UUID **version 7** (`778b` → version digit is `7`) |
+| Fourth group (`9…`) | RFC 4122 variant bits |
+| Remaining hex | Random bits for uniqueness |
+
+Hex digits + dashes are normal UUID string form — not a short demo id, and not truncated. If the client already sent `X-Request-ID`, you see *that* value instead; otherwise each request gets a fresh `uuid.uuid7()`.
+
+This is a **request correlation id** (logs + `X-Request-ID` header), not automatically a user or expense primary key unless you choose to store it as one.
+
+Other UUID versions (brief): v1 time+MAC, v3/v5 name-based (MD5/SHA-1), v6 reordered time, v8 custom.
 
 ### 🔐 `@login_required` decorator order
 
@@ -124,6 +202,19 @@ Client must send:
 ```text
 Authorization: Bearer <access_token>
 ```
+
+### 🧯 JSON error handlers
+
+`app/errors.py` → `register_error_handlers(app)` (wired in `create_app`):
+
+| Handler | Covers | Client sees |
+|---------|--------|-------------|
+| `HTTPException` | `abort(401/404/409/…)` | `{"error": "<name>", "message": "<description>"}` |
+| `Exception` | unexpected bugs | `{"error": "Internal Server Error", "message": "..."}` + **full traceback only in server logs** |
+
+`validation_error(errors)` still returns **400** with `{"error": "Validation failed", "details": {...}}`.
+
+Use `make run-normal` (no `--debug`) if you don’t want Werkzeug’s HTML traceback pages on crashes.
 
 ### ✅ Validation & email-validator
 
@@ -256,7 +347,8 @@ uv run --env-file .env flask --app app run --debug
 Or:
 
 ```powershell
-make run
+make run          # debug (auto-reload + traceback pages)
+make run-normal   # no --debug
 ```
 
 Server: **http://127.0.0.1:5000**
@@ -276,8 +368,9 @@ uv run flask --app app routes
 |--------|----------------|
 | `make help` | List targets |
 | `make install` / `make sync` | `uv sync --group dev` |
-| `make run` | Flask debug server |
-| `make shell` | Interactive Flask shell (`uv run --env-file .env flask --app app shell`) |
+| `make run` | Flask **debug** server (`.env`) |
+| `make run-normal` | Flask **without** `--debug` |
+| `make shell` | Interactive Flask shell (`.env`) |
 | `make routes` | Print registered routes |
 | `make health` | `GET /health` via HTTPie |
 | `make test` | Run pytest |
@@ -357,18 +450,26 @@ Start the server first (`make run`), then hit these from another terminal.
 
 ### 📋 Summary
 
-| Method | Path | Status | Notes |
-|--------|------|--------|-------|
-| `GET` | `/health` | **200** ✅ | `{"status": "ok"}` |
-| `GET` | `/expenses` | **200** ✅ | List (JWT required; own rows only) |
-| `POST` | `/expenses` | **201** ✅ | Create (JWT required) |
-| `GET` | `/expenses/<id>` | **200** ✅ | Get one (JWT + owner) |
-| `PUT` | `/expenses/<id>` | **200** ✅ | Update (JWT + owner) |
-| `DELETE` | `/expenses/<id>` | **204** ✅ | Delete (JWT + owner) |
-| `POST` | `/auth/register` | **201** ✅ | Create account |
-| `POST` | `/auth/login` | **200** ✅ | Returns `access_token` |
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| `GET` | `/health` | No | `status`, `database`, `sqlite_version` |
+| `POST` | `/auth/register` | No | Create account (`check_strength=True`) |
+| `POST` | `/auth/login` | No | Returns `access_token` + `token_type` |
+| `GET` | `/expenses` | JWT | Own rows; optional `?category=Food` |
+| `POST` | `/expenses` | JWT | Create → **201** + `Location` |
+| `GET` | `/expenses/categories` | JWT | Distinct categories, A→Z |
+| `GET` | `/expenses/summary` | JWT | `{total, by_category}` |
+| `GET` | `/expenses/<id>` | JWT | Get one (owner only; else 404) |
+| `PUT` | `/expenses/<id>` | JWT | Update (owner only) |
+| `DELETE` | `/expenses/<id>` | JWT | **204** empty body |
 
-Expense routes need `Authorization: Bearer <token>` from login.
+Expense routes need:
+
+```http
+Authorization: Bearer <access_token>
+```
+
+Every response also includes middleware headers: `X-Request-ID`, `X-Response-Time-ms`.
 
 ---
 
@@ -385,47 +486,39 @@ That provides the `http`, `https`, and `httpie` commands.
 
 > **Note:** `uv tool install` puts HTTPie in **uv’s user tools** directory (available on your PATH for your user account). It is **not** installed into this project’s `.venv`, and it will **not** appear in `pyproject.toml`. Use `uv add httpie` only if you want it as a project dependency instead.
 
-#### Health & auth placeholders
+#### Health & auth
 
 ```powershell
 http :5000/health
-http POST :5000/auth/register
-http POST :5000/auth/login
+
+http POST :5000/auth/register email=you@example.com password=Str0ngPass!99
+http POST :5000/auth/login email=you@example.com password=Str0ngPass!99
+# copy access_token from login response → use as TOKEN below
 ```
 
-#### Expenses CRUD
+#### Expenses (JWT required)
 
 ```powershell
-# List
-http :5000/expenses
+$TOKEN = "paste-access-token-here"
+
+# List (all own) / filter by category
+http :5000/expenses Authorization:"Bearer $TOKEN"
+http :5000/expenses category==Food Authorization:"Bearer $TOKEN"
 
 # Create  (:= means JSON number for amount)
-http POST :5000/expenses date=2026-03-02 category=Food amount:=12.50 note="Lunch"
+http POST :5000/expenses Authorization:"Bearer $TOKEN" date=2026-03-02 category=Food amount:=12.50 note="Lunch"
 
-# Get one (use id from create response)
-http :5000/expenses/1
+# Categories & summary
+http :5000/expenses/categories Authorization:"Bearer $TOKEN"
+http :5000/expenses/summary Authorization:"Bearer $TOKEN"
 
-# Update
-http PUT :5000/expenses/1 date=2026-03-02 category=Travel amount:=40 note="Taxi"
-
-# Delete
-http DELETE :5000/expenses/1
+# Get / update / delete one
+http :5000/expenses/1 Authorization:"Bearer $TOKEN"
+http PUT :5000/expenses/1 Authorization:"Bearer $TOKEN" date=2026-03-02 category=Travel amount:=40 note="Taxi"
+http DELETE :5000/expenses/1 Authorization:"Bearer $TOKEN"
 
 # Validation error (expect 400)
-http POST :5000/expenses date=bad category="" amount:=-1 note=""
-```
-
-Full URLs:
-
-```powershell
-http http://127.0.0.1:5000/health
-http http://127.0.0.1:5000/expenses
-http POST http://127.0.0.1:5000/expenses date=2026-03-02 category=Food amount:=12.50 note="Lunch"
-http http://127.0.0.1:5000/expenses/1
-http PUT http://127.0.0.1:5000/expenses/1 date=2026-03-02 category=Travel amount:=40 note="Taxi"
-http DELETE http://127.0.0.1:5000/expenses/1
-http POST http://127.0.0.1:5000/auth/register
-http POST http://127.0.0.1:5000/auth/login
+http POST :5000/expenses Authorization:"Bearer $TOKEN" date=bad category="" amount:=-1 note=""
 ```
 
 Notes:
@@ -433,6 +526,7 @@ Notes:
 - `GET` is the default method — you can omit it.
 - HTTPie prints response headers + body by default (similar to `curl -i`).
 - `amount:=12.50` sends a JSON number; `amount=12.50` would send a string.
+- `category==Food` is an HTTPie query string (`?category=Food`).
 
 Via Makefile:
 
@@ -446,16 +540,22 @@ make health
 
 ```powershell
 curl -i http://127.0.0.1:5000/health
-curl -i http://127.0.0.1:5000/expenses
-curl -i -X POST http://127.0.0.1:5000/expenses -H "Content-Type: application/json" -d "{\"date\":\"2026-03-02\",\"category\":\"Food\",\"amount\":12.50,\"note\":\"Lunch\"}"
-curl -i http://127.0.0.1:5000/expenses/1
-curl -i -X PUT http://127.0.0.1:5000/expenses/1 -H "Content-Type: application/json" -d "{\"date\":\"2026-03-02\",\"category\":\"Travel\",\"amount\":40,\"note\":\"Taxi\"}"
-curl -i -X DELETE http://127.0.0.1:5000/expenses/1
-curl -i -X POST http://127.0.0.1:5000/auth/register
-curl -i -X POST http://127.0.0.1:5000/auth/login
+
+curl -i -X POST http://127.0.0.1:5000/auth/register -H "Content-Type: application/json" -d "{\"email\":\"you@example.com\",\"password\":\"Str0ngPass!99\"}"
+curl -i -X POST http://127.0.0.1:5000/auth/login -H "Content-Type: application/json" -d "{\"email\":\"you@example.com\",\"password\":\"Str0ngPass!99\"}"
+
+# set TOKEN from login's access_token, then:
+curl -i http://127.0.0.1:5000/expenses -H "Authorization: Bearer %TOKEN%"
+curl -i "http://127.0.0.1:5000/expenses?category=Food" -H "Authorization: Bearer %TOKEN%"
+curl -i -X POST http://127.0.0.1:5000/expenses -H "Authorization: Bearer %TOKEN%" -H "Content-Type: application/json" -d "{\"date\":\"2026-03-02\",\"category\":\"Food\",\"amount\":12.50,\"note\":\"Lunch\"}"
+curl -i http://127.0.0.1:5000/expenses/categories -H "Authorization: Bearer %TOKEN%"
+curl -i http://127.0.0.1:5000/expenses/summary -H "Authorization: Bearer %TOKEN%"
+curl -i http://127.0.0.1:5000/expenses/1 -H "Authorization: Bearer %TOKEN%"
+curl -i -X PUT http://127.0.0.1:5000/expenses/1 -H "Authorization: Bearer %TOKEN%" -H "Content-Type: application/json" -d "{\"date\":\"2026-03-02\",\"category\":\"Travel\",\"amount\":40,\"note\":\"Taxi\"}"
+curl -i -X DELETE http://127.0.0.1:5000/expenses/1 -H "Authorization: Bearer %TOKEN%"
 ```
 
-`-i` includes response headers.
+`-i` includes response headers (including `X-Request-ID`).
 
 ---
 
@@ -482,7 +582,7 @@ erDiagram
         date date "not null"
         varchar_50 category "not null"
         decimal_10_2 amount "not null, CHECK amount > 0"
-        varchar_200 note "not null"
+        varchar_200 note "nullable"
         datetime created_at "not null, default now()"
     }
 ```
@@ -490,7 +590,8 @@ erDiagram
 - Relationship is defined separately (like DBML `Ref`), not inline on the column  
 - `users.email` — unique  
 - `expenses.user_id` — indexed FK → `users.id`, cascade delete  
-- `expenses.amount` — `CHECK (amount > 0)`, `Numeric(10, 2)`
+- `expenses.amount` — `CHECK (amount > 0)`, `Numeric(10, 2)`  
+- `expenses.note` — nullable in the model  
 
 ### DBML (paste into [dbdiagram.io](https://dbdiagram.io))
 
@@ -510,7 +611,7 @@ Table expenses {
   date date [not null]
   category varchar(50) [not null]
   amount decimal(10, 2) [not null, note: 'CHECK (amount > 0)']
-  note varchar(200) [not null]
+  note varchar(200) [null]
   created_at datetime [not null, default: `now()`]
 
   indexes {
@@ -561,9 +662,12 @@ Ref: expenses.user_id > users.id [delete: cascade]
 | Phase | Focus |
 |-------|--------|
 | **1** ✅ | App factory, config, blueprints, `/health` |
-| **3** ✅ | SQLAlchemy models, expense CRUD (+ demo user) |
-| Later 🔑 | Real register/login + JWT |
-| Later 🧪 | Tests, hardening |
+| **2** ✅ | SQLAlchemy models (User, Expense) |
+| **3** ✅ | Expense CRUD |
+| **4–5** ✅ | Register/login, JWT, `@login_required`, owner scoping |
+| **6** ✅ | `?category=`, `/categories`, `/summary`, `make run-normal` |
+| **7** ✅ | Middleware (request id/timing) + JSON error handlers |
+| Later 🧪 | Automated tests, migrations (Alembic), harden secrets |
 
 ---
 
@@ -574,16 +678,17 @@ Ref: expenses.user_id > users.id [delete: cascade]
 uv sync --group dev
 
 # run
-uv run --env-file .env flask --app app run --debug
-# or: make run
+make run
+# or: make run-normal
 
-# probe
+# auth
+http POST :5000/auth/register email=you@example.com password=Str0ngPass!99
+http POST :5000/auth/login email=you@example.com password=Str0ngPass!99
+
+# expenses (set TOKEN from login)
 http :5000/health
-http :5000/expenses
-http POST :5000/expenses date=2026-03-02 category=Food amount:=12.50 note="Lunch"
-http :5000/expenses/1
-http PUT :5000/expenses/1 date=2026-03-02 category=Travel amount:=40 note="Taxi"
-http DELETE :5000/expenses/1
-http POST :5000/auth/register
-http POST :5000/auth/login
+http :5000/expenses Authorization:"Bearer $TOKEN"
+http :5000/expenses/categories Authorization:"Bearer $TOKEN"
+http :5000/expenses/summary Authorization:"Bearer $TOKEN"
+http POST :5000/expenses Authorization:"Bearer $TOKEN" date=2026-03-02 category=Food amount:=12.50 note="Lunch"
 ```

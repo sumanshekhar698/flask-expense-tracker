@@ -14,6 +14,12 @@ def create_app(config_class=Config) -> Flask:
     _register_blueprints(app)
     _register_health(app)
 
+    from app.errors import register_error_handlers
+    from app.middleware import register_middleware
+
+    register_middleware(app)
+    register_error_handlers(app)
+
     return app
 
 

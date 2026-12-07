@@ -34,12 +34,16 @@ def use_demo_user():
 @login_required
 def list_expenses():
     query = db.select(Expense).where(Expense.user_id == g.user.id)
-    category = request.args.get("category", "").strip()
+    category = request.args.get("category", "").strip().lower()
     if category:
-        query = query.where(func.lower(Expense.category) == category.lower())
+        query = query.where(func.lower(Expense.category) == category)
     expenses = db.session.execute(query.order_by(Expense.date, Expense.id)).scalars().all()
     return {"count": len(expenses), "expenses": [e.to_dict() for e in expenses]}
 
+@bp.get("/<int:expense_id>")
+@login_required
+def get_expense(expense_id):
+    return _get_own_expense_or_404(expense_id).to_dict()
 
 @bp.get("/categories")
 @login_required
@@ -67,11 +71,7 @@ def summary():
     return {"total": round(sum(by_category.values()), 2), "by_category": by_category}
 
 
-# Authorized users only: check that the expense belongs to the current user
-@bp.get("/<int:expense_id>")
-@login_required
-def get_expense(expense_id):
-    return _get_own_expense_or_404(expense_id).to_dict()
+
 
 @bp.post("")
 @login_required
