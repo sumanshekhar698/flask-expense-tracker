@@ -2,7 +2,7 @@
 from functools import wraps
 
 import jwt
-from flask import abort, g, request
+from flask import abort, current_app, g, request
 
 from app.auth.tokens import decode_token
 from app.extensions import db
@@ -21,7 +21,8 @@ def login_required(view):
             user_id = decode_token(token)
         except jwt.ExpiredSignatureError:
             abort(401, description="Token has expired. Please log in again.")
-        except (jwt.InvalidTokenError, ValueError, KeyError):
+        except (jwt.InvalidTokenError, ValueError, KeyError) as e:
+            current_app.logger.warning("Invalid token: %r", e)
             abort(401, description="Invalid token")
         user = db.session.get(User, user_id)
         if user is None:

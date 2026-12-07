@@ -1,4 +1,4 @@
-.PHONY: help install sync run shell routes health test lint format clean
+.PHONY: help install sync run run-normal shell routes health test lint format clean
 
 APP  ?= app
 HOST ?= 127.0.0.1
@@ -6,16 +6,17 @@ PORT ?= 5000
 
 help: ## Show available targets
 	@echo "Targets:"
-	@echo "  make install  - Sync project + dev dependencies"
-	@echo "  make sync     - Alias for install"
-	@echo "  make run      - Start Flask in debug mode"
-	@echo "  make shell    - Interactive Flask shell (app context + .env)"
-	@echo "  make routes   - List registered routes"
-	@echo "  make health   - GET /health (HTTPie)"
-	@echo "  make test     - Run pytest"
-	@echo "  make lint     - Lint with ruff"
-	@echo "  make format   - Format with ruff"
-	@echo "  make clean    - Remove caches"
+	@echo "  make install     - Sync project + dev dependencies"
+	@echo "  make sync        - Alias for install"
+	@echo "  make run         - Start Flask in debug mode"
+	@echo "  make run-normal  - Start Flask without debug (no traceback pages)"
+	@echo "  make shell       - Interactive Flask shell (app context + .env)"
+	@echo "  make routes      - List registered routes"
+	@echo "  make health      - GET /health (HTTPie)"
+	@echo "  make test        - Run pytest"
+	@echo "  make lint        - Lint with ruff"
+	@echo "  make format      - Format with ruff"
+	@echo "  make clean       - Remove caches"
 
 install sync: ## Install/sync dependencies (incl. dev)
 	uv sync --group dev
@@ -23,6 +24,9 @@ install sync: ## Install/sync dependencies (incl. dev)
 run: ## Run the Flask app (debug) with .env
 # 	uv run flask --app app run --debug
 	uv run --env-file .env flask --app $(APP) run --debug --host $(HOST) --port $(PORT)
+
+run-normal: ## Run the Flask app without debug
+	uv run --env-file .env flask --app $(APP) run --host $(HOST) --port $(PORT)
 
 shell: ## Interactive Flask shell with app context + .env
 	uv run --env-file .env flask --app $(APP) shell

@@ -1,9 +1,6 @@
-"""Auth blueprint (Phase 1 placeholder: real logic arrives in Phase 4)."""
+"""Auth blueprint: /auth/register and /auth/login."""
 from flask import Blueprint
 
-bp = Blueprint("auth", __name__, url_prefix="/auth")
-
-"""Auth blueprint: /auth/register and /auth/login."""
 from flask import Blueprint, abort, request
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
