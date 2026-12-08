@@ -51,6 +51,9 @@ expense-api/
 │       └── routes.py        # CRUD + ?category= + /categories + /summary
 ├── instance/                # local SQLite file (expenses.db) — don’t commit secrets/data
 ├── tests/
+│   ├── conftest.py          # pytest fixtures (name must be conftest.py)
+│   ├── test_auth.py         # auth / health / JWT gate tests
+│   └── test_expenses.py     # expense CRUD, summary, owner isolation, middleware
 ├── .env                     # local secrets (do not commit)
 ├── Makefile                 # common commands
 ├── pyproject.toml
@@ -374,6 +377,7 @@ uv run flask --app app routes
 | `make routes` | Print registered routes |
 | `make health` | `GET /health` via HTTPie |
 | `make test` | Run pytest |
+| `make test-verbose` | Run pytest `-v -s` (test names + `print()` output) |
 | `make lint` / `make format` | Ruff |
 | `make clean` | Remove caches |
 
@@ -636,7 +640,204 @@ Ref: expenses.user_id > users.id [delete: cascade]
 | `DATABASE_URL` | SQLAlchemy DB URI | `sqlite:///expenses.db` |
 | `JWT_EXPIRES_MINUTES` | Token lifetime | `60` |
 
-`TestConfig` uses in-memory SQLite (`sqlite:///:memory:`) for tests.
+`TestConfig` uses in-memory SQLite (`sqlite:///:memory:`) for tests — see below.
+
+---
+
+## 🧪 Automated tests (pytest)
+
+```powershell
+make test
+make test-verbose          # pytest -v -s (names + print output)
+# or: uv run pytest
+# or: uv run pytest -v -s
+# or: uv run pytest tests/test_auth.py -v
+# or: uv run pytest tests/test_expenses.py -v
+```
+
+### How pytest finds tests automatically
+
+You don’t register tests by hand. `uv run pytest` **scans** the project and collects anything that matches naming rules:
+
+| Rule | Example |
+|------|---------|
+| File | `test_*.py` or `*_test.py` → `test_auth.py`, `test_expenses.py` |
+| Function | name starts with `test_` → `test_health`, `test_summary` |
+| Class (optional) | `TestSomething` with `test_*` methods |
+
+Then it loads `conftest.py` (fixtures) and runs each collected test. Rename `test_health` → `health_check` and pytest **won’t** run it — the `test_` prefix is the signal.
+
+### Multiple asserts in one test — OK?
+
+**Yes, when they check one behavior / one story.**  
+**Split when they check unrelated scenarios.**
+
+| Style | When |
+|--------|------|
+| Several asserts in one test | Same action, several facets of the **same** result (status + body + `Location`) |
+| Separate tests | Different scenarios (create vs delete vs wrong user) |
+
+Example (fine — one “create expense” story):
+
+```python
+assert res.status_code == 201
+assert body["category"] == "food"
+assert res.headers["Location"] == f"/expenses/{body['id']}"
+```
+
+If an assert fails, pytest **stops that test** — later asserts in the same function don’t run. Use separate tests when each check must run on its own.
+
+### Why the file must be named `conftest.py`
+
+**`conftest`** = **conf**iguration for **test**s.
+
+pytest **auto-loads** only that exact filename in the tests folder (and parents). Fixtures defined there (`app`, `client`) are injected into tests by parameter name — you don’t import fixtures yourself.
+
+| Rename to… | What happens |
+|------------|----------------|
+| `conftest.py` | Fixtures work automatically ✅ |
+| `fixtures.py` / `test_config.py` | pytest **won’t** auto-discover them ❌ |
+
+Helpers like `register_and_login` can live in `conftest.py` too (tests may import those).
+
+### What is a fixture?
+
+A **fixture** is **prepared test setup** that pytest builds and hands to your test (app, DB, HTTP client, etc.) so you don’t repeat setup in every test.
+
+| Kind | What it is | Example |
+|------|------------|---------|
+| **Test** | Checks behavior (`assert …`) | `test_health` |
+| **Fixture** | Builds setup; pytest injects by name | `app`, `client` |
+| **Helper** | Normal function you call yourself | `register_and_login` |
+
+**One line:** fixture = reusable setup object/function pytest can plug into tests by name.
+
+### What `@pytest.fixture` means
+
+`@pytest.fixture` marks a function as that setup. It is **not** a test itself.
+
+```python
+@pytest.fixture
+def client(app):
+    return app.test_client()
+
+def test_health(client):  # pytest sees "client" → runs the fixture → passes the value in
+    assert client.get("/health").status_code == 200
+```
+
+| Piece | Meaning |
+|--------|---------|
+| `@pytest.fixture` | “Setup pytest manages; don’t call this like a normal test” |
+| Function name (`client`, `app`) | Name tests use as a parameter |
+| `return` | Value given to the test |
+| `yield` | Same, plus code **after** `yield` runs as teardown (cleanup) |
+
+### How pytest knows to inject `client`
+
+**By name only** — not by type hints.
+
+1. The test has a **parameter** named `client`
+2. A `@pytest.fixture` function is also named `client` (in `conftest.py`)
+3. Same spelling → pytest runs the fixture and passes the value in
+
+No import of the fixture is required. Wrong name (e.g. `def test_health(http):`) → “fixture `http` not found”.
+
+Nested the same way: `client(app)` asks for `app` → pytest runs the `app` fixture first.
+
+In our `conftest.py`:
+
+| Fixture / helper | Role |
+|------------------|------|
+| `app` | `create_app(TestConfig)` then `yield`; after test → `db.drop_all()` |
+| `client` | Depends on `app`; returns `app.test_client()` (fake HTTP, no real server) |
+| `register_and_login` | Plain helper (not a fixture): register → login → `Authorization` headers |
+
+Flow for one test:
+
+```text
+pytest starts a test that asks for client
+  → build app (TestConfig, :memory:)
+  → build client
+  → run test
+  → teardown (drop tables)
+```
+
+### `app.test_client()` — Flask built-in
+
+`test_client()` is **built into Flask** (`Flask.test_client`), not pytest and not something we wrote. It returns a **fake HTTP client** wired to that app: same routes/status/JSON as curl/HTTPie, but **in-process** (no `make run`, no port 5000).
+
+```python
+client = app.test_client()
+res = client.get("/health")
+res.status_code   # 200
+res.get_json()    # {"status": "ok", ...}
+```
+
+| | Real server | `test_client()` |
+|--|-------------|-----------------|
+| Start | `make run` | Not needed |
+| Call | `http :5000/health` | `client.get("/health")` |
+| Network | Yes (TCP) | No — in-process |
+
+Our `client` fixture is just:
+
+```python
+@pytest.fixture
+def client(app):
+    return app.test_client()  # Flask provides this method
+```
+
+### How `test_auth.py` uses `conftest`
+
+| From `conftest` | How tests use it |
+|-----------------|------------------|
+| `client` fixture | Parameter — pytest injects it (`def test_health(client):`) |
+| `register_and_login` | Normal import + call — pass the injected `client` in |
+
+```python
+from tests.conftest import register_and_login
+
+def test_health(client):                    # fixture injected
+    data = client.get("/health").get_json()
+
+def test_login_returns_token(client):
+    headers = register_and_login(client)    # helper uses that client
+    assert headers["Authorization"].startswith("Bearer ")
+```
+
+### Test DB (`TestConfig`) — keep in code, not `.env`
+
+| Mode | DB |
+|------|-----|
+| `make run` / `Config` | File DB (`DATABASE_URL` / `expenses.db`) |
+| `create_app(TestConfig)` in `conftest` | `sqlite:///:memory:` (RAM only) |
+
+**Good practice:** hardcode the test URI in `TestConfig`. Don’t put `:memory:` in `.env` — tests should stay isolated and work without copying the “right” env file (and you won’t accidentally point dev at RAM or tests at your real file).
+
+`conftest.py` builds the app with `TestConfig`, so pytest never uses your normal `.env` database.
+
+### Why `StaticPool` + `check_same_thread=False`?
+
+`"sqlite:///:memory:"` alone is not enough. SQLite’s default: **each new connection gets its own empty in-memory database**.
+
+```text
+WITHOUT StaticPool:
+  create_all() ──► memory DB #1 (has tables)
+  test request ──► memory DB #2 (empty) 💥
+
+WITH StaticPool:
+  create_all() ──┐
+  test request ──┼──► one shared memory DB ✅
+  next request ──┘
+```
+
+| Setting | Plain English |
+|---------|----------------|
+| `sqlite:///:memory:` | DB in RAM (not your `expenses.db` file) |
+| `poolclass: StaticPool` | Reuse **one** connection → everyone sees the **same** RAM DB |
+| `check_same_thread: False` | Allow Flask/test client to use that connection from another thread (SQLite otherwise blocks it) |
+
+`SQLALCHEMY_ENGINE_OPTIONS` in `TestConfig` passes those engine settings to SQLAlchemy. Only needed for this in-memory test setup — normal file SQLite for `make run` does not need them.
 
 ---
 
@@ -667,7 +868,8 @@ Ref: expenses.user_id > users.id [delete: cascade]
 | **4–5** ✅ | Register/login, JWT, `@login_required`, owner scoping |
 | **6** ✅ | `?category=`, `/categories`, `/summary`, `make run-normal` |
 | **7** ✅ | Middleware (request id/timing) + JSON error handlers |
-| Later 🧪 | Automated tests, migrations (Alembic), harden secrets |
+| **8** ✅ | pytest: `conftest`, auth + expense tests, `make test-verbose` |
+| Later | Migrations (Alembic), harden secrets |
 
 ---
 
@@ -680,6 +882,9 @@ uv sync --group dev
 # run
 make run
 # or: make run-normal
+
+# tests (in-memory DB via TestConfig — does not touch expenses.db)
+make test
 
 # auth
 http POST :5000/auth/register email=you@example.com password=Str0ngPass!99
