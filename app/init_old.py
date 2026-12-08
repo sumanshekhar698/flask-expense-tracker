@@ -1,3 +1,7 @@
+# Learning reference only — older/simpler create_app sketch (all commented out).
+# Not used at runtime. Excluded from the wheel/sdist via pyproject.toml.
+# Current app factory lives in app/__init__.py.
+
 # from flask import Flask
 
 # from app.config import Config

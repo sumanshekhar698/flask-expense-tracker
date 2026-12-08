@@ -8,3 +8,12 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Test / tooling artifacts
+.pytest_cache/
+.ruff_cache/
+.coverage
+report.xml
+report.html
+htmlcov/
+assets/

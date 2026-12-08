@@ -17,11 +17,13 @@ def app():
     @pytest.fixture = pytest injects this when a test (or another fixture)
     has a parameter named "app". yield → test runs → then teardown below.
     """
+    # Fresh empty tables per test (create_all inside create_app).
     application = create_app(TestConfig)
-    yield application
+    yield application  # test runs here; code below is teardown
     with application.app_context():
-        db.session.remove()
-        db.drop_all()
+        db.session.remove()   # clear session
+        db.drop_all()         # drop tables so the next test starts empty
+        db.engine.dispose()   # close SQLite connections (avoids ResourceWarning)
 
 
 @pytest.fixture

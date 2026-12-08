@@ -17,7 +17,7 @@ Flask JSON API for tracking expenses. Built with **uv**, an **application factor
 | Auth | **PyJWT** (HS256) + Werkzeug password hashes (`scrypt`) |
 | Email validation | **email-validator** |
 | Password strength | **zxcvbn** (signup) |
-| Dev tools | **pytest**, **ruff** |
+| Dev tools | **pytest**, **pytest-cov**, **pytest-html**, **ruff** |
 | HTTP client (optional) | **HTTPie** (`uv tool install httpie`) |
 
 ---
@@ -378,6 +378,14 @@ uv run flask --app app routes
 | `make health` | `GET /health` via HTTPie |
 | `make test` | Run pytest |
 | `make test-verbose` | Run pytest `-v -s` (test names + `print()` output) |
+| `make test-report` | Run pytest and write JUnit XML (`report.xml`) |
+| `make test-cov` | Coverage for `app/` (terminal + `htmlcov/index.html`) |
+| `make test-html` | HTML pass/fail page (`report.html`) |
+| `make open-report` | Open `report.html` in the default browser |
+| `make open-cov` | Open `htmlcov/index.html` in the default browser |
+| `make build` | Build wheel + sdist into `dist/` (`uv build`) |
+| `make build-clean` | Delete `dist/` |
+| `make publish-test` | Upload `dist/*` to **TestPyPI** (needs `UV_PUBLISH_TOKEN`) |
 | `make lint` / `make format` | Ruff |
 | `make clean` | Remove caches |
 
@@ -649,11 +657,101 @@ Ref: expenses.user_id > users.id [delete: cascade]
 ```powershell
 make test
 make test-verbose          # pytest -v -s (names + print output)
+make test-report           # writes report.xml (JUnit XML for CI)
+make test-cov              # coverage: which app/ lines were hit? → htmlcov/
+make test-html             # shareable pass/fail page → report.html
 # or: uv run pytest
 # or: uv run pytest -v -s
+# or: uv run pytest --junitxml=report.xml
+# or: uv run pytest --cov=app --cov-report=term-missing --cov-report=html
+# or: uv run pytest --html=report.html --self-contained-html
 # or: uv run pytest tests/test_auth.py -v
 # or: uv run pytest tests/test_expenses.py -v
 ```
+
+### Coverage vs HTML report (which tool when?)
+
+| Tool | Makefile | Answers | Open |
+|------|----------|---------|------|
+| **pytest-cov** | `make test-cov` | “Did we test this **code**?” (% + missing lines) | `htmlcov/index.html` |
+| **pytest-html** | `make test-html` | “Which **tests** passed/failed?” (shareable page) | `report.html` |
+| JUnit XML | `make test-report` | CI machines | `report.xml` |
+
+Both libs are installed in the **dev** group. Use **cov** while improving tests; use **html** when sharing a run summary.
+
+#### `make test-cov` (pytest-cov) — usage
+
+```powershell
+make test-cov
+# same as:
+uv run pytest --cov=app --cov-report=term-missing --cov-report=html
+```
+
+| Flag | What it does |
+|------|----------------|
+| `--cov=app` | Measure coverage only for the `app/` package |
+| `--cov-report=term-missing` | Print a table in the **terminal**: % covered + **Missing** line numbers |
+| `--cov-report=html` | Write a clickable report under **`htmlcov/`** |
+
+After it finishes:
+
+1. Read the terminal table (`Cover`, `Missing`)
+2. Open **`htmlcov/index.html`** in a browser (red/green per line)
+
+Example missing lines mean “this code never ran during tests” (e.g. error handlers, dead demo-user code).
+
+#### `make test-html` (pytest-html) — usage
+
+```powershell
+make test-html
+# same as:
+uv run pytest --html=report.html --self-contained-html
+```
+
+| Flag | What it does |
+|------|----------------|
+| `--html=report.html` | Write a pass/fail summary page |
+| `--self-contained-html` | Embed CSS/JS in one file (easy to share/email) |
+
+Open **`report.html`** in a browser. This does **not** show untested source lines — only which tests passed/failed (and timing). Different job from coverage.
+
+**Tip:** pytest-html builds the results table with **JavaScript**. Cursor’s simple preview can look blank — use a real browser (`make open-report`).
+
+#### Opening reports (Windows vs Ubuntu)
+
+```powershell
+make test-html
+make open-report    # pytest-html → report.html
+
+make test-cov
+make open-cov       # coverage → htmlcov/index.html
+```
+
+The Makefile picks the open command from your OS:
+
+| OS | Command used | Manual equivalent |
+|----|--------------|-------------------|
+| **Windows** | `start` | `start report.html` |
+| **Ubuntu / Linux** | `xdg-open` | `xdg-open report.html` |
+| **macOS** | `open` | `open report.html` |
+
+**Warning:** `start` is **Windows-only**. On Ubuntu/bash, `start` is not the same thing — use `xdg-open` (or just `make open-report` / `make open-cov`, which already choose the right command).
+
+### Why is it called “JUnit XML”? (this is still Python)
+
+**JUnit** was originally the big **Java** unit-test framework. CI tools (Jenkins, GitHub Actions, etc.) learned to read its **XML report shape**. That layout became a common interchange format, so other runners reuse it — including **pytest**:
+
+```powershell
+make test-report
+# same as: uv run pytest --junitxml=report.xml
+```
+
+| You use | Language | Report format |
+|---------|----------|----------------|
+| JUnit | Java | JUnit XML |
+| **pytest** `--junitxml` | **Python** | **same XML shape** |
+
+So “JUnit XML” means “CI-friendly report in the classic JUnit style,” **not** “this project is Java.” `report.xml` is a generated artifact (listed in `.gitignore`).
 
 ### How pytest finds tests automatically
 
@@ -748,18 +846,34 @@ In our `conftest.py`:
 
 | Fixture / helper | Role |
 |------------------|------|
-| `app` | `create_app(TestConfig)` then `yield`; after test → `db.drop_all()` |
+| `app` | `create_app(TestConfig)` then `yield`; after test → clean up DB |
 | `client` | Depends on `app`; returns `app.test_client()` (fake HTTP, no real server) |
-| `register_and_login` | Plain helper (not a fixture): register → login → `Authorization` headers |
+| `auth_headers` | Fixture: logged-in `Authorization` headers via `register_and_login` |
+| `register_and_login` | Plain helper (not a fixture): register → login → headers |
 
-Flow for one test:
+### Fresh tables every test
+
+Each test that uses `app` / `client` gets a **new empty in-memory DB** — test A’s rows never leak into test B.
+
+```python
+application = create_app(TestConfig)   # setup: create_all() builds empty tables
+yield application                      # test runs here
+with application.app_context():        # teardown after the test
+    db.session.remove()                # clear SQLAlchemy session
+    db.drop_all()                      # drop tables
+    db.engine.dispose()                # close SQLite connections (avoids ResourceWarning)
+```
+
+| Step | When | What |
+|------|------|------|
+| `create_app(TestConfig)` | Before test | New app + `:memory:` DB + `create_all()` |
+| `yield` | During test | App/client available to the test |
+| `session.remove` / `drop_all` / `dispose` | After test | Wipe schema + close connections |
+
+Flow:
 
 ```text
-pytest starts a test that asks for client
-  → build app (TestConfig, :memory:)
-  → build client
-  → run test
-  → teardown (drop tables)
+create_app ──► yield ──► test runs ──► remove / drop_all / dispose
 ```
 
 ### `app.test_client()` — Flask built-in
@@ -841,6 +955,378 @@ WITH StaticPool:
 
 ---
 
+## 🚢 Build & deploy (vs a Java jar)
+
+In **Java**, “build” usually means: compile → package a **`.jar`** → `java -jar …`.
+
+In **this Flask/Python API**, there is **no jar-like compile step** for day-to-day work. Python runs **`.py` source** directly.
+
+### Java vs this project
+
+| Java | This project |
+|------|----------------|
+| `javac` / Maven compile | Not needed — interpreter runs `.py` |
+| `.jar` | Optional later: **wheel (`.whl`)**, zipapp, or **Docker image** |
+| `java -jar app.jar` | `make run` → `uv run flask …` (or gunicorn in production) |
+| `pom.xml` / Gradle | `pyproject.toml` + **uv** |
+| Makefile as compiler driver | Our **Makefile is a task runner** (run / test / lint) — not “compile a binary” |
+
+### Do we “build” when deploying?
+
+Usually **no wheel/jar**. Typical deploy:
+
+```text
+git pull / copy code
+uv sync   # (or pip install)
+gunicorn / flask run   ← runs .py source
+```
+
+| Approach | What gets “built” |
+|----------|-------------------|
+| **Platform** (Render, Railway, …) | Install deps from lockfile; still run source |
+| **Docker** | You **build an image** (closest common deployable bundle) |
+| **Wheel** (`uv build` → `dist/*.whl`) | Jar-ish zip for installing the package elsewhere (more common for **libraries**) |
+| **PyInstaller / Nuitka** | One-file exe (uncommon for Flask APIs) |
+
+**One line:** deploy **source + dependencies** (or a **Docker image**), not a compiled jar — unless you choose to add packaging later.
+
+### Python “jar-like” artifacts (for orientation)
+
+| Artifact | Closest to | Notes |
+|----------|------------|--------|
+| **`.whl` (wheel)** | `.jar` | Install with pip/uv; `uv build` creates it under `dist/` |
+| **sdist** (`.tar.gz`) | Source archive | Needs install/build on the target |
+| **Docker image** | Deployable bundle | What many APIs use in production |
+
+### `uv build` — what it does
+
+`uv build` packages this project into installable files under **`dist/`**. It does **not** start the server.
+
+```powershell
+make build
+# same as: uv build
+```
+
+| Output | Meaning |
+|--------|---------|
+| `dist/expense_api-0.1.0-py3-none-any.whl` | **Wheel** — zip of the `app` package + metadata (jar-ish) |
+| `dist/expense_api-0.1.0.tar.gz` | **sdist** — source archive |
+
+Name/version come from `pyproject.toml` (`name`, `version`).
+
+#### Two build files: wheel and sdist
+
+Yes — **one `uv build` creates two artifacts** (same project, two formats):
+
+| File | Type | What it is | Typical use |
+|------|------|------------|-------------|
+| `*.whl` | **Wheel** | Ready-to-install zip of `app` | `uv pip install dist/….whl` (what you usually install) |
+| `*.tar.gz` | **sdist** (source distribution) | Source archive | Rebuild/install from source; PyPI often expects this too |
+
+That’s why `pyproject.toml` has **two** Hatchling targets:
+
+| Config | Builds |
+|--------|--------|
+| `[tool.hatch.build.targets.wheel]` | the `.whl` |
+| `[tool.hatch.build.targets.sdist]` | the `.tar.gz` |
+
+```text
+make build / uv build
+    ├── dist/expense_api-….whl      ← wheel
+    └── dist/expense_api-….tar.gz   ← sdist
+```
+
+**Why packaging must list only `app`:** a flat project folder also has `instance/` (and `tests/`). Auto-discovery sees multiple “packages” and refuses to guess — e.g. `Multiple top-level packages discovered … ['app', 'instance']`. We fix that with Hatchling:
+
+```toml
+[tool.hatch.build.targets.wheel]
+packages = ["app"]   # ship Flask code only — not instance/ DB files or tests/
+```
+
+`dist/` is gitignored.
+
+### What Hatchling / `__main__.py` / `pyproject` packaging bits mean
+
+**Hatchling** is the **build backend**: when you run `uv build`, Hatchling is the tool that actually assembles `dist/*.whl` and `dist/*.tar.gz`. (`uv build` = front door; Hatchling = worker.)
+
+#### What does `build-backend = "hatchling.build"` mean?
+
+```toml
+[build-system]
+requires = ["hatchling"]           # make the Hatchling package available
+build-backend = "hatchling.build"  # import this module as the builder API
+```
+
+| Piece | Meaning |
+|--------|---------|
+| `requires = ["hatchling"]` | “Install Hatchling for the build” |
+| `build-backend = "hatchling.build"` | “Call Hatchling’s build entry module” |
+
+When you run `uv build`, uv roughly:
+
+1. Creates a build env with Hatchling  
+2. Imports **`hatchling.build`** (a module **inside** the Hatchling library — not a file in this repo)  
+3. Calls standard hooks (`build_wheel`, `build_sdist`, …)  
+4. Writes `dist/*.whl` and `dist/*.tar.gz`
+
+Same idea as naming a plugin class in config. With setuptools you’d often see `build-backend = "setuptools.build_meta"` instead.
+
+### setuptools, twine, Hatchling — they all exist
+
+These are real tools in the Python ecosystem (not invented for this repo):
+
+| Tool | Exists? | Job |
+|------|---------|-----|
+| **setuptools** | Yes | Classic **build** backend (sdist/wheel). Older tutorials use this a lot. |
+| **twine** | Yes | **Upload** `dist/*` to PyPI (or another package index) |
+| **Hatchling** | Yes | Modern **build** backend — what we declare in `[build-system]` |
+| **uv build** | Yes | Runs the declared build backend (here: Hatchling) |
+| **uv publish** | Yes | Upload to PyPI (twine-like, built into uv) |
+
+**This project:** we never configured setuptools/twine in `pyproject.toml`. The first failed `uv build` used a **setuptools legacy fallback** because no `[build-system]` was set yet. We then switched to an explicit **Hatchling** build.
+
+Classic flow vs ours:
+
+```text
+Older common flow:   setuptools (build)  →  twine upload (publish)
+This project:        hatchling via uv build  →  (optional) uv publish or twine
+```
+
+### Can we build and publish with Hatchling?
+
+| Step | Hatchling? | Command |
+|------|------------|---------|
+| **Build** `.whl` / `.tar.gz` | **Yes** — Hatchling does this | `make build` / `uv build` |
+| **Publish** to PyPI | **No** — Hatchling only builds | `uv publish` or `twine upload dist/*` |
+
+So: **build with Hatchling, publish with a separate uploader.**
+
+### What is `uv publish`?
+
+**`uv publish`** uploads what’s already in **`dist/`** (your `.whl` / `.tar.gz`) to a **package index** — usually **[PyPI](https://pypi.org)** — so others can install it with pip/uv.
+
+```text
+uv build     →  create dist/*.whl
+uv publish   →  upload those files to PyPI
+```
+
+| | Analogy |
+|--|---------|
+| `uv build` | Make the jar (`mvn package`) |
+| `uv publish` | Push the jar to a shared artifact repo |
+| **PyPI** | Maven Central for Python |
+
+```powershell
+make build
+# only when you have a PyPI account + API token and really want a public package:
+uv publish
+# or: twine upload dist/*
+```
+
+Needs credentials (e.g. PyPI token / `UV_PUBLISH_TOKEN`).
+
+**Do you need it for this expense API?** **No** for learning, `make run`, or normal server/Docker deploy. **Yes** only if you want something like `pip install expense-api` from the public internet (or a private index).
+
+#### What happens if I run `uv publish`?
+
+It does **not** start Flask. It only tries to **upload** package files.
+
+1. Looks in **`dist/`** for `.whl` / `.tar.gz` (from `make build` / `uv build`)
+2. Talks to **PyPI** by default (public index)
+3. Needs login — without a token → **auth error** (or a prompt)
+4. If auth works and the name/version are free → files go live as **`expense-api` `0.1.0`**, and others could `pip install expense-api`
+
+| Situation | Likely result |
+|-----------|----------------|
+| No `dist/` artifacts | Fail — nothing to upload |
+| No credentials | Fail — unauthorized |
+| Name `expense-api` already taken on PyPI | Fail — conflict |
+| Version `0.1.0` already published | Fail — can’t overwrite that version |
+
+**Important:** publishing is **public**, and removing a release from PyPI is limited — don’t publish a learning project unless you mean it.
+
+Safe check with **no upload**:
+
+```powershell
+uv publish --dry-run
+```
+
+### Is uploading to PyPI free?
+
+Yes — **publishing to the public PyPI is free** for normal open-source packages.
+
+- Free account on [pypi.org](https://pypi.org)  
+- Free to `uv publish` / `twine upload`  
+- Others can `pip install` for free  
+
+Caveats:
+
+- Follow PyPI’s terms (no malware, no abusive name squatting, etc.)  
+- Publishing is **public**; removing a release is limited — don’t upload a throwaway learning app unless you mean it  
+- **Private** company indexes (Artifactory, CodeArtifact, …) may cost money — that’s not public PyPI  
+
+### What is TestPyPI?
+
+**TestPyPI** ([test.pypi.org](https://test.pypi.org)) is a **practice copy of PyPI** — same idea (upload wheels, install with pip/uv), meant for learning and dry runs so you don’t clutter the real index.
+
+| | **PyPI** | **TestPyPI** |
+|--|----------|--------------|
+| URL | [pypi.org](https://pypi.org) | [test.pypi.org](https://test.pypi.org) |
+| Purpose | Real public packages | Practice uploads |
+| Account | pypi.org account | **Separate** account on test.pypi.org |
+| Data | Kept seriously | Can be wiped; not for long-term apps |
+| Publish URL | default (`uv publish`) | `--publish-url https://test.pypi.org/legacy/` |
+
+### `uv publish` in detail (especially TestPyPI)
+
+**Default (real PyPI — be careful):**
+
+```powershell
+make build
+uv publish
+# same as uploading dist/* to https://upload.pypi.org/legacy/
+```
+
+**Practice on TestPyPI (recommended first):**
+
+1. Create an account on [test.pypi.org](https://test.pypi.org) (not the same as pypi.org).
+2. Create an **API token** (Account settings → API tokens). Scope it to the project if you like.
+3. Build, then publish to TestPyPI:
+
+```powershell
+make build
+
+# dry-run first (no upload)
+uv publish --dry-run --publish-url https://test.pypi.org/legacy/
+
+# real upload to TestPyPI
+uv publish --publish-url https://test.pypi.org/legacy/ --token "pypi-AgEIc..."
+
+# or via env var (PowerShell)
+$env:UV_PUBLISH_TOKEN = "pypi-AgEIc..."
+uv publish --publish-url https://test.pypi.org/legacy/
+```
+
+| Flag / env | Meaning |
+|------------|---------|
+| `--publish-url https://test.pypi.org/legacy/` | Upload endpoint for **TestPyPI** (required for practice) |
+| `--token` / `UV_PUBLISH_TOKEN` | API token (preferred over password) |
+| `-u` / `-p` | Username/password (legacy; token is better) |
+| `--dry-run` | Print what would upload — **no upload** |
+| `--check-url` | Skip files that already exist on an index (optional) |
+| `FILES` (e.g. `dist/*.whl`) | Limit which artifacts to upload (default: `dist/*`) |
+
+Makefile shortcut (still needs your token in the environment):
+
+```powershell
+$env:UV_PUBLISH_TOKEN = "pypi-AgEIc..."
+make publish-test
+```
+
+**Install what you just uploaded from TestPyPI:**
+
+```powershell
+uv pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ expense-api
+```
+
+| Flag | Why |
+|------|-----|
+| `--index-url https://test.pypi.org/simple/` | Look for **expense-api** on TestPyPI |
+| `--extra-index-url https://pypi.org/simple/` | Pull real deps (Flask, …) from normal PyPI — TestPyPI often lacks them |
+
+**Only when you intentionally want the public index:**
+
+```powershell
+make build
+uv publish --token "pypi-..."    # REAL PyPI — public forever-ish
+```
+
+**`app/__main__.py` is optional for everyday work.**  
+`make run` / `flask --app app run` already find **`create_app`** — no `__main__.py` needed.  
+We keep `__main__.py` only so that after installing the wheel you can also run:
+
+- `python -m app`
+- `expense-api` (from `[project.scripts]`)
+
+| How you run | Needs `__main__.py`? |
+|-------------|----------------------|
+| `make run` / `flask --app app run` | **No** |
+| `python -m app` / `expense-api` | **Yes** |
+
+### `pyproject.toml` packaging section (explained)
+
+```toml
+[project.scripts]
+expense-api = "app.__main__:main"   # install → `expense-api` command calls main()
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"   # uv build uses Hatchling
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]                  # .whl contains only the app package
+
+[tool.hatch.build.targets.sdist]
+include = ["app", "pyproject.toml", "README.md"]  # source tarball contents
+```
+
+| Block | Purpose |
+|-------|---------|
+| `[project.scripts]` | Creates a console command after install (optional convenience) |
+| `[build-system]` | Declares Hatchling as the builder |
+| `targets.wheel` | What goes into the **`.whl`** (installable zip) |
+| `targets.sdist` | What goes into the **`.tar.gz`** (source archive) |
+
+**Wheel vs sdist — why config appears “twice”:** they are **two different artifacts**.  
+A wheel is “install this package.” An sdist is “here’s the source to rebuild.” Each target has its own include/exclude rules (`packages = ["app"]` on the wheel; explicit `include` on the sdist).
+
+`app/init_old.py` is an older commented `create_app` kept **in the repo for learning**. It is listed under Hatchling **`exclude`** (build + sdist) so it is **not** shipped inside the `.whl` / `.tar.gz`.
+
+### Bundle as a wheel — workflow
+
+**1. Build**
+
+```powershell
+make build
+```
+
+**2. Install the wheel** (example: into the project venv)
+
+```powershell
+uv pip install dist\expense_api-0.1.0-py3-none-any.whl
+```
+
+**3. Run from the installed package** (not from editable source layout):
+
+```powershell
+expense-api              # [project.scripts] → app.__main__:main
+python -m app            # same entry via __main__.py
+flask --app app run      # factory only — no __main__ required
+```
+
+`HOST` / `PORT` / `FLASK_DEBUG=1` work with `expense-api` / `python -m app`.
+
+**4. Rebuild after code changes**
+
+```powershell
+make build-clean
+make build
+uv pip install --reinstall dist\expense_api-0.1.0-py3-none-any.whl
+```
+
+**Dev vs wheel**
+
+| Mode | Command | When |
+|------|---------|------|
+| Dev (source) | `make run` | Everyday coding — no build needed |
+| Wheel | `make build` → install `.whl` → `expense-api` | Share/install the package like a library |
+
+You still don’t need a wheel for normal deploy of this API (source + `uv sync` or Docker is fine). Packaging is useful for learning “jar-like” Python distribution and for installing the app into another environment.
+
+---
+
+
+
 ## 📦 Dependencies
 
 **Runtime** (`pyproject.toml`):
@@ -854,6 +1340,8 @@ WITH StaticPool:
 **Dev:**
 
 - `pytest`
+- `pytest-cov` (coverage)
+- `pytest-html` (HTML pass/fail report)
 - `ruff`
 
 ---
@@ -869,6 +1357,7 @@ WITH StaticPool:
 | **6** ✅ | `?category=`, `/categories`, `/summary`, `make run-normal` |
 | **7** ✅ | Middleware (request id/timing) + JSON error handlers |
 | **8** ✅ | pytest: `conftest`, auth + expense tests, `make test-verbose` |
+| **9** ✅ | Coverage/HTML reports, Hatchling wheel/`uv build`, packaging docs |
 | Later | Migrations (Alembic), harden secrets |
 
 ---
