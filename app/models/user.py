@@ -1,11 +1,18 @@
 """User model."""
+
+from __future__ import annotations
+
 import datetime as dt
+from typing import TYPE_CHECKING
 
 from sqlalchemy import String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.extensions import db
 from app.models.helpers import utc_now
+
+if TYPE_CHECKING:
+    from app.models.expense import Expense
 
 
 class User(db.Model):
@@ -16,7 +23,7 @@ class User(db.Model):
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     created_at: Mapped[dt.datetime] = mapped_column(default=utc_now)
 
-    expenses: Mapped[list["Expense"]] = relationship(
+    expenses: Mapped[list[Expense]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
 

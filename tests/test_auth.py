@@ -21,7 +21,10 @@ def test_register_success(client):
 
 def test_register_duplicate_email(client):
     client.post("/auth/register", json={"email": "asha@example.com", "password": PASSWORD})
-    res = client.post("/auth/register", json={"email": "asha@example.com", "password": "OtherPass!99x"})
+    res = client.post(
+        "/auth/register",
+        json={"email": "asha@example.com", "password": "OtherPass!99x"},
+    )
     assert res.status_code == 409
 
 
@@ -33,7 +36,9 @@ def test_register_validation(client):
 
 def test_login_wrong_password(client):
     client.post("/auth/register", json={"email": "asha@example.com", "password": PASSWORD})
-    res = client.post("/auth/login", json={"email": "asha@example.com", "password": "WrongPass!99x"})
+    res = client.post(
+        "/auth/login", json={"email": "asha@example.com", "password": "WrongPass!99x"}
+    )
     assert res.status_code == 401
 
 
@@ -44,4 +49,6 @@ def test_login_returns_token(client):
 
 def test_protected_route_needs_token(client):
     assert client.get("/expenses").status_code == 401
-    assert client.get("/expenses", headers={"Authorization": "Bearer not-a-token"}).status_code == 401
+    assert (
+        client.get("/expenses", headers={"Authorization": "Bearer not-a-token"}).status_code == 401
+    )

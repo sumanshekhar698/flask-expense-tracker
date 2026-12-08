@@ -1,4 +1,5 @@
 """Allow `python -m app` after the package is installed (e.g. from a wheel)."""
+
 import os
 
 from app import create_app

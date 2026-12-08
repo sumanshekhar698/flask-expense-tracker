@@ -1,4 +1,5 @@
 """Auth request body validation (/register, /login)."""
+
 from email_validator import EmailNotValidError, validate_email
 from zxcvbn import zxcvbn
 
@@ -29,9 +30,7 @@ def validate_credentials(data, *, check_strength: bool = False) -> tuple[dict, d
             errors["email"] = "must be a valid email address"
 
     password = data.get("password")
-    if not isinstance(password, str):
-        errors["password"] = f"must be between {MIN_PASSWORD_LEN} and {MAX_PASSWORD_LEN} characters"
-    elif not (MIN_PASSWORD_LEN <= len(password) <= MAX_PASSWORD_LEN):
+    if not isinstance(password, str) or not (MIN_PASSWORD_LEN <= len(password) <= MAX_PASSWORD_LEN):
         errors["password"] = f"must be between {MIN_PASSWORD_LEN} and {MAX_PASSWORD_LEN} characters"
     elif check_strength:
         strength = zxcvbn(password, user_inputs=[clean.get("email", "")])

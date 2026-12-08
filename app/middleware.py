@@ -1,4 +1,5 @@
 """Middleware: code that runs before and after EVERY request."""
+
 import time
 import uuid
 
@@ -27,6 +28,10 @@ def register_middleware(app):
         response.headers["X-Response-Time-ms"] = f"{elapsed_ms:.1f}"
         current_app.logger.info(
             "%s %s %s -> %s (%.1f ms)",
-            request_id, request.method, request.path, response.status_code, elapsed_ms,
+            request_id,
+            request.method,
+            request.path,
+            response.status_code,
+            elapsed_ms,
         )
         return response

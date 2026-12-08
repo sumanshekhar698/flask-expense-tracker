@@ -1,4 +1,5 @@
 """Create and verify JWT access tokens."""
+
 import datetime as dt
 
 import jwt
@@ -10,7 +11,7 @@ ALGORITHM = "HS256"
 def create_token(user_id: int) -> str:
     now = dt.datetime.now(dt.UTC)
     payload = {
-        "sub": str(user_id),                   # PyJWT expects the subject to be a string
+        "sub": str(user_id),  # PyJWT expects the subject to be a string
         "iat": now,
         "exp": now + dt.timedelta(minutes=current_app.config["JWT_EXPIRES_MINUTES"]),
     }

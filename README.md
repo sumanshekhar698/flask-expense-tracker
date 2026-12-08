@@ -386,7 +386,10 @@ uv run flask --app app routes
 | `make build` | Build wheel + sdist into `dist/` (`uv build`) |
 | `make build-clean` | Delete `dist/` |
 | `make publish-test` | Upload `dist/*` to **TestPyPI** (needs `UV_PUBLISH_TOKEN`) |
-| `make lint` / `make format` | Ruff |
+| `make lint` | Ruff lint (`ruff check .`) |
+| `make lint-fix` | Ruff lint + auto-fix (`ruff check . --fix`) |
+| `make format` | Ruff format (`ruff format app tests`) |
+| `make test-quiet` | Pytest quiet summary (`pytest -q`) |
 | `make clean` | Remove caches |
 
 Requires GNU `make` (Git Bash / Chocolatey on Windows).
@@ -1325,7 +1328,45 @@ You still don’t need a wheel for normal deploy of this API (source + `uv sync`
 
 ---
 
+## 🧹 Ruff (lint + format)
 
+**Ruff** is a fast Python **linter and formatter** (replaces many flake8/isort/black-style tools in one binary). Config lives in `pyproject.toml` under `[tool.ruff]`.
+
+| Command | What it does |
+|---------|----------------|
+| `make lint` | `uv run ruff check .` — find problems (imports, bugs, style rules) |
+| `make lint-fix` | `uv run ruff check . --fix` — auto-fix many lint issues |
+| `make format` | `uv run ruff format app tests` — rewrite layout (spacing, wrapping) |
+| `make test-quiet` | `uv run pytest -q` — quiet test summary after lint/format |
+
+```powershell
+make lint-fix
+make format
+make lint
+make test-quiet
+```
+
+| Setting (in `pyproject.toml`) | Meaning |
+|-------------------------------|---------|
+| `line-length = 100` | Formatter wrap width |
+| `ignore = ["E501"]` | Don’t fail lint on long **comments**/doc lines (learning notes) |
+| `extend-exclude` | Skip `htmlcov/`, `dist/`, `.venv`, `init_old.py` |
+| `select = E,F,I,UP,B,SIM,RUF` | Which rule families to enable |
+
+**Lint vs format:** lint finds issues; format only changes whitespace/layout. Both are already wired in the Makefile.
+
+### Ruff vs Sqlfluff (not the same tool)
+
+**Ruff does not invoke Sqlfluff.** They are separate:
+
+| Tool | Lints / formats |
+|------|------------------|
+| **Ruff** | Python (`.py`) — what this project uses |
+| **Sqlfluff** | SQL (`.sql` files, migration scripts) |
+
+This API mostly uses the **SQLAlchemy ORM** (`db.select(...)`, models), not standalone `.sql` files, so **Sqlfluff is not installed** and not needed yet. Add it later if you introduce Alembic migrations or many raw SQL scripts.
+
+---
 
 ## 📦 Dependencies
 
@@ -1342,7 +1383,7 @@ You still don’t need a wheel for normal deploy of this API (source + `uv sync`
 - `pytest`
 - `pytest-cov` (coverage)
 - `pytest-html` (HTML pass/fail report)
-- `ruff`
+- `ruff` (lint + format)
 
 ---
 
@@ -1358,6 +1399,7 @@ You still don’t need a wheel for normal deploy of this API (source + `uv sync`
 | **7** ✅ | Middleware (request id/timing) + JSON error handlers |
 | **8** ✅ | pytest: `conftest`, auth + expense tests, `make test-verbose` |
 | **9** ✅ | Coverage/HTML reports, Hatchling wheel/`uv build`, packaging docs |
+| **10** 🧹 | Ruff lint/format configured + codebase cleaned |
 | Later | Migrations (Alembic), harden secrets |
 
 ---

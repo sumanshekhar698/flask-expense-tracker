@@ -1,5 +1,4 @@
 """Auth blueprint: /auth/register and /auth/login."""
-from flask import Blueprint
 
 from flask import Blueprint, abort, request
 from sqlalchemy.exc import IntegrityError
@@ -27,7 +26,7 @@ def register():
     db.session.add(user)
     try:
         db.session.commit()
-    except IntegrityError:                         # two requests with the same email at the same time
+    except IntegrityError:  # two requests with the same email at the same time
         db.session.rollback()
         abort(409, description="An account with this email already exists")
     return user.to_dict(), 201
@@ -40,5 +39,7 @@ def login():
         return validation_error(errors)
     user = db.session.execute(db.select(User).filter_by(email=clean["email"])).scalar_one_or_none()
     if user is None or not check_password_hash(user.password_hash, clean["password"]):
-        abort(401, description="Invalid email or password")   # same message: don't reveal which was wrong
+        abort(
+            401, description="Invalid email or password"
+        )  # same message: don't reveal which was wrong
     return {"access_token": create_token(user.id), "token_type": "Bearer"}, 200

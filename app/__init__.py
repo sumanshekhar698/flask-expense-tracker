@@ -60,6 +60,7 @@ def _register_health(app: Flask) -> None:
             "sqlite_version": sqlite_version,
         }
 
+
 # def _register_health(app: Flask) -> None:
 # """Register health check endpoint."""
 # @app.get("/health")

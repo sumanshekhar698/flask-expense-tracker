@@ -1,4 +1,5 @@
 """Shared helpers for model defaults."""
+
 import datetime as dt
 
 

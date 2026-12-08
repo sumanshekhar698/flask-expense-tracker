@@ -3,11 +3,12 @@
 The filename must be exactly conftest.py: pytest auto-loads it
 (conftest = configuration for tests). Rename it and fixtures won't inject.
 """
-import pytest
 
+import pytest
 from app import create_app
 from app.config import TestConfig
 from app.extensions import db
+
 
 # A fixture is prepared test setup that pytest builds and hands to your test.
 @pytest.fixture
@@ -21,9 +22,9 @@ def app():
     application = create_app(TestConfig)
     yield application  # test runs here; code below is teardown
     with application.app_context():
-        db.session.remove()   # clear session
-        db.drop_all()         # drop tables so the next test starts empty
-        db.engine.dispose()   # close SQLite connections (avoids ResourceWarning)
+        db.session.remove()  # clear session
+        db.drop_all()  # drop tables so the next test starts empty
+        db.engine.dispose()  # close SQLite connections (avoids ResourceWarning)
 
 
 @pytest.fixture
@@ -48,5 +49,3 @@ def register_and_login(client, *, email="asha@example.com", password="Str0ngPass
     res = client.post("/auth/login", json={"email": email, "password": password})
     token = res.get_json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
-
-

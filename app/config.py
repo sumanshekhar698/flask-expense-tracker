@@ -1,5 +1,7 @@
 """Configuration, read from environment variables (never hard-code secrets)."""
+
 import os
+from typing import ClassVar
 
 from sqlalchemy.pool import StaticPool
 
@@ -19,7 +21,7 @@ class TestConfig(Config):
     # check_same_thread=False: Flask/test client may use that connection off the
     # creating thread (SQLite otherwise raises).
     SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
-    SQLALCHEMY_ENGINE_OPTIONS = {
+    SQLALCHEMY_ENGINE_OPTIONS: ClassVar[dict] = {
         "connect_args": {"check_same_thread": False},
         "poolclass": StaticPool,
     }

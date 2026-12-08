@@ -1,4 +1,4 @@
-.PHONY: help install sync run run-normal shell routes health test test-verbose test-report test-cov test-html open-report open-cov build build-clean publish-test lint format clean
+.PHONY: help install sync run run-normal shell routes health test test-quiet test-verbose test-report test-cov test-html open-report open-cov build build-clean publish-test lint lint-fix format clean
 
 APP  ?= app
 HOST ?= 127.0.0.1
@@ -31,6 +31,7 @@ help: ## Show available targets
 	@echo "  make routes       - List registered routes"
 	@echo "  make health       - GET /health (HTTPie)"
 	@echo "  make test         - Run pytest"
+	@echo "  make test-quiet   - Run pytest -q (quiet summary)"
 	@echo "  make test-verbose - Run pytest -v -s (names + print output)"
 	@echo "  make test-report  - Run pytest and write JUnit XML ($(JUNIT_XML))"
 	@echo "  make test-cov     - Coverage for app/ (terminal + htmlcov/)"
@@ -40,8 +41,9 @@ help: ## Show available targets
 	@echo "  make build        - Build wheel + sdist into dist/ (uv build)"
 	@echo "  make build-clean  - Remove dist/ build artifacts"
 	@echo "  make publish-test - Upload dist/* to TestPyPI (needs UV_PUBLISH_TOKEN)"
-	@echo "  make lint         - Lint with ruff"
-	@echo "  make format       - Format with ruff"
+	@echo "  make lint         - Lint with ruff (report only)"
+	@echo "  make lint-fix    - Lint with ruff and auto-fix"
+	@echo "  make format       - Format with ruff (app + tests)"
 	@echo "  make clean        - Remove caches"
 
 install sync: ## Install/sync dependencies (incl. dev)
@@ -65,6 +67,9 @@ health: ## Hit the /health endpoint
 
 test: ## Run tests
 	uv run pytest
+
+test-quiet: ## Run tests quietly (summary only)
+	uv run pytest -q
 
 test-verbose: ## Run tests with verbose names + show print()
 	uv run pytest -v -s
@@ -102,11 +107,14 @@ build-clean: ## Remove dist/ (built wheels/sdists)
 publish-test: ## Upload dist/* to TestPyPI (https://test.pypi.org)
 	uv publish --publish-url https://test.pypi.org/legacy/
 
-lint: ## Lint with ruff
+lint: ## Lint with ruff (report only)
 	uv run ruff check .
 
-format: ## Format with ruff
-	uv run ruff format .
+lint-fix: ## Lint with ruff and auto-fix what it can
+	uv run ruff check . --fix
+
+format: ## Format with ruff (app + tests)
+	uv run ruff format app tests
 
 clean: ## Remove Python/pytest/ruff caches and test reports
 	uv run python -c "from pathlib import Path; import shutil; \

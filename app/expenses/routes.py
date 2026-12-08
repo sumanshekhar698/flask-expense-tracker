@@ -1,12 +1,13 @@
 """Expenses blueprint — JWT-protected CRUD (owner-scoped)."""
+
 from flask import Blueprint, abort, g, request, url_for
 from sqlalchemy import func
 
+from app.auth.decorators import login_required
 from app.errors import validation_error
 from app.extensions import db
 from app.models import Expense, User
 from app.validators import validate_expense
-from app.auth.decorators import login_required
 
 bp = Blueprint("expenses", __name__, url_prefix="/expenses")
 DEMO_EMAIL = "demo@example.com"
@@ -30,6 +31,7 @@ def use_demo_user():
 #     expenses = db.session.execute(db.select(Expense).where(Expense.user_id == g.user.id).order_by(Expense.date, Expense.id)).scalars().all()
 #     return {"count": len(expenses), "expenses": [e.to_dict() for e in expenses]}
 
+
 @bp.get("")
 @login_required
 def list_expenses():
@@ -40,21 +42,27 @@ def list_expenses():
     expenses = db.session.execute(query.order_by(Expense.date, Expense.id)).scalars().all()
     return {"count": len(expenses), "expenses": [e.to_dict() for e in expenses]}
 
+
 @bp.get("/<int:expense_id>")
 @login_required
 def get_expense(expense_id):
     return _get_own_expense_or_404(expense_id).to_dict()
 
+
 @bp.get("/categories")
 @login_required
 def list_categories():
     """Unique categories for the current user, sorted ascending."""
-    categories = db.session.execute(
-        db.select(Expense.category)
-        .where(Expense.user_id == g.user.id)
-        .distinct()
-        .order_by(Expense.category.asc())
-    ).scalars().all()
+    categories = (
+        db.session.execute(
+            db.select(Expense.category)
+            .where(Expense.user_id == g.user.id)
+            .distinct()
+            .order_by(Expense.category.asc())
+        )
+        .scalars()
+        .all()
+    )
     return {"count": len(categories), "categories": list(categories)}
 
 
@@ -71,8 +79,6 @@ def summary():
     return {"total": round(sum(by_category.values()), 2), "by_category": by_category}
 
 
-
-
 @bp.post("")
 @login_required
 def create_expense():
@@ -84,8 +90,6 @@ def create_expense():
     db.session.commit()
     location = url_for("expenses.get_expense", expense_id=expense.id)
     return expense.to_dict(), 201, {"Location": location}
-
-
 
 
 @bp.put("/<int:expense_id>")
@@ -117,5 +121,7 @@ def _get_own_expense_or_404(expense_id: int) -> Expense:
         db.select(Expense).where(Expense.id == expense_id, Expense.user_id == g.user.id)
     ).scalar_one_or_none()
     if expense is None:
-        abort(404, description="Expense not found")   # also for other users' expenses: don't reveal they exist
+        abort(
+            404, description="Expense not found"
+        )  # also for other users' expenses: don't reveal they exist
     return expense
